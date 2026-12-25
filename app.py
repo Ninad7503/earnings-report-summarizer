@@ -13,6 +13,7 @@ from pypdf import PdfReader
 load_dotenv()
 MODEL = "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = "gemini-embedding-2"
+BACKUP_MODEL = "gemini-3.1-flash-lite"
 
 @st.cache_data(max_entries=5, show_spinner=False)
 
@@ -46,10 +47,12 @@ REPORT:
 
 def summarise(report):
     client = genai.Client()
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=build_prompt(report)
-    )
+    prompt = build_prompt(report)
+    try:
+        response = client.models.generate_content(model=MODEL, contents=prompt)
+    except errors.ServerError:
+        response = client.models.generate_content(model=BACKUP_MODEL, contents=prompt)
+
     return response.text
 
 @st.cache_resource(max_entries=5, show_spinner=False)
@@ -75,7 +78,10 @@ QUESTION : {question}"""
 def ask(report, question):
     docs = build_store(report).similarity_search(question, k=4)
     chunks = [doc.page_content for doc in docs]
-    chain = QA_PROMPT | ChatGoogleGenerativeAI(model=MODEL) | StrOutputParser()
+
+    main = ChatGoogleGenerativeAI(model=MODEL, max_retries=2)
+    backup = ChatGoogleGenerativeAI(model=BACKUP_MODEL, max_retries=2)
+    chain = QA_PROMPT | main.with_fallbacks([backup]) | StrOutputParser()
     answer = chain.invoke({"context" : "\n\n---\n\n".join(chunks), "question" : question})
     return answer, chunks 
 
@@ -83,6 +89,7 @@ def show(text):
     st.markdown(text.replace("$", "\\$"))
 
 st.title("AI Earnings Report Summarizer")
+st.caption("Use public reports only. Text is sent to Google's Gemini API. Not investment advice.")
 
 uploaded = st.file_uploader("Upload a PDF", type="pdf")
 report = st.text_area("Or paste an earnings report", height=300)
